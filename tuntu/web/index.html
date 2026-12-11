@@ -112,8 +112,12 @@ header.top { display: flex; flex-wrap: wrap; align-items: center; justify-conten
 .trow .ct { width: 60px; flex: none; text-align: right; }
 
 .slist { min-width: 860px; display: flex; flex-direction: column; gap: 10px; padding: 0 6px 6px 0; }
-a.srow { display: grid; grid-template-columns: 44px 1.1fr 1.7fr 0.8fr 2fr 0.9fr 0.8fr 0.7fr; gap: 14px; align-items: center; min-height: 56px; padding: 0 16px; border: 2px solid var(--ink); border-radius: 14px; box-shadow: 3px 3px 0 var(--ink); background: var(--white); text-decoration: none; font-size: 15px; font-weight: 700; }
+a.srow { display: grid; grid-template-columns: 44px 1.4fr 1.7fr 0.8fr 1.7fr 0.9fr 0.8fr 0.7fr; gap: 14px; align-items: center; min-height: 56px; padding: 0 16px; border: 2px solid var(--ink); border-radius: 14px; box-shadow: 3px 3px 0 var(--ink); background: var(--white); text-decoration: none; font-size: 15px; font-weight: 700; }
 a.srow:hover { background: #F7F8FC; transform: translate(-1px, -1px); box-shadow: 4px 4px 0 var(--ink); }
+.proj { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.src { flex: none; font-size: 11px; font-weight: 800; padding: 2px 7px; border: 1.5px solid var(--ink); border-radius: 999px; background: var(--white); line-height: 1.2; }
+.src.desktop { background: var(--sky); }
+.src.cli { background: var(--mint); }
 .medal { width: 36px; height: 36px; border: 2px solid var(--ink); border-radius: 50%; display: flex; align-items: center; justify-content: center; font-weight: 800; }
 .r { text-align: right; }
 .lt { font-weight: 500; }
@@ -151,12 +155,12 @@ footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8p
 <div class="wrap" id="app"><div class="tile"><div class="h">正在扫描日志…</div></div></div>
 <script>
 'use strict';
-// bucket 行的字段下标：日期、小时、项目、模型、是否子代理、推理强度、新输入、输出、缓存写入、缓存读取、其中 1 小时档写入、请求数
-const D = 0, HOUR = 1, P = 2, M = 3, SIDE = 4, EFF = 5, IN = 6, OUT = 7, CW = 8, CR = 9, H1 = 10, REQ = 11;
+// bucket 行的字段下标：日期、小时、项目、模型、是否子代理、推理强度、来源、新输入、输出、缓存写入、缓存读取、其中 1 小时档写入、请求数
+const D = 0, HOUR = 1, P = 2, M = 3, SIDE = 4, EFF = 5, SRC = 6, IN = 7, OUT = 8, CW = 9, CR = 10, H1 = 11, REQ = 12;
 const WK = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 const COLORS = { cr: 'var(--blue)', cw: 'var(--sky)', out: 'var(--orange)', inp: 'var(--ink)' };
 const app = document.getElementById('app');
-const state = { range: 'all', metric: 'total', busy: false };
+const state = { range: 'all', source: 'all', metric: 'total', busy: false };
 let DATA = null;
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -189,16 +193,21 @@ function spanText(a, b) {
 }
 const when = (s) => s.slice(5, 10) + ' ' + s.slice(11, 16);
 
+function srcClass(name) {
+  const s = String(name || '').toLowerCase();
+  return s === 'cli' ? ' cli' : s === 'desktop' ? ' desktop' : '';
+}
+
 // ---------------------------------------------------------------- 计算
 
-function compute(range) {
+function compute(range, source = 'all') {
   const today = dstr(new Date());
   const back = { '30': 29, '7': 6, '1': 0 }[range];
   const cutoff = range === 'all' ? null : dstr(addDays(new Date(), -back));
-  const rows = cutoff ? DATA.buckets.filter((b) => b[D] >= cutoff) : DATA.buckets;
+  const rows = DATA.buckets.filter((b) => (!cutoff || b[D] >= cutoff) && (source === 'all' || b[SRC] === source));
   const S = [0, 0, 0, 0, 0];            // 新输入、输出、缓存写入、缓存读取、请求
   let h1 = 0, sideTok = 0, sideReq = 0;
-  const perDay = new Map(), byM = new Map(), byP = new Map(), byE = new Map();
+  const perDay = new Map(), byM = new Map(), byP = new Map(), byE = new Map(), byS = new Map();
   const hours = Array(24).fill(0);
   const heat = WK.map(() => Array(24).fill(0));
   const add = (map, key, b) => {
@@ -211,7 +220,7 @@ function compute(range) {
     S[0] += b[IN]; S[1] += b[OUT]; S[2] += b[CW]; S[3] += b[CR]; S[4] += b[REQ];
     h1 += b[H1];
     if (b[SIDE]) { sideTok += t; sideReq += b[REQ]; }
-    add(perDay, b[D], b); add(byM, b[M], b); add(byP, b[P], b); add(byE, b[EFF], b);
+    add(perDay, b[D], b); add(byM, b[M], b); add(byP, b[P], b); add(byE, b[EFF], b); add(byS, b[SRC], b);
     hours[b[HOUR]] += t;
     heat[weekday(b[D])][b[HOUR]] += t;
   }
@@ -221,10 +230,12 @@ function compute(range) {
   const days = [];
   for (let d = parseD(first); dstr(d) <= last; d = addDays(d, 1)) days.push(dstr(d));
   const tools = new Map();
-  for (const [date, name, c] of DATA.tools) if (!cutoff || date >= cutoff) tools.set(name, (tools.get(name) || 0) + c);
-  const sessions = DATA.sessions.filter((s) => !cutoff || s.end.slice(0, 10) >= cutoff)
+  for (const [date, name, src, c] of DATA.tools) {
+    if ((!cutoff || date >= cutoff) && (source === 'all' || src === source)) tools.set(name, (tools.get(name) || 0) + c);
+  }
+  const sessions = DATA.sessions.filter((s) => (!cutoff || s.end.slice(0, 10) >= cutoff) && (source === 'all' || s.s === source))
     .sort((a, b) => sum4(b.tok) - sum4(a.tok));
-  return { range, cutoff, S, total, h1, sideTok, sideReq, perDay, byM, byP, byE, hours, heat, days, first, last,
+  return { range, source, cutoff, S, total, h1, sideTok, sideReq, perDay, byM, byP, byE, byS, hours, heat, days, first, last,
     tools: [...tools.entries()].sort((a, b) => b[1] - a[1]), sessions };
 }
 
@@ -272,9 +283,18 @@ function header(extra) {
     <div class="controls">${extra}</div>
   </header>`;
 }
+function sourcePills() {
+  const srcs = DATA.sources || [];
+  if (srcs.length <= 1) return '';
+  const all = compute('all');
+  const order = [...srcs.keys()].sort((a, b) => sum4(all.byS.get(b) || [0, 0, 0, 0]) - sum4(all.byS.get(a) || [0, 0, 0, 0]));
+  const opts = [['all', '全部来源']].concat(order.map((i) => [String(i), srcs[i]]));
+  return `<div class="pills" role="group" aria-label="来源">${opts.map(([id, label]) =>
+    `<button type="button" class="pill small" data-source="${id}" aria-pressed="${String(state.source) === id}">${esc(label)}</button>`).join('')}</div>`;
+}
 function rangePills() {
   const opts = [['all', '全部'], ['30', '近 30 天'], ['7', '近 7 天'], ['1', '今天']];
-  return `<div class="pills" role="group" aria-label="时间范围">${opts.map(([id, label]) =>
+  return `${sourcePills()}<div class="pills" role="group" aria-label="时间范围">${opts.map(([id, label]) =>
     `<button type="button" class="pill" data-range="${id}" aria-pressed="${state.range === id}">${label}</button>`).join('')}</div>
     <button type="button" class="pill go" data-act="rescan">${state.busy ? '扫描中…' : '重新扫描'}</button>`;
 }
@@ -397,7 +417,7 @@ function effortTile(c) {
 // ---------------------------------------------------------------- 总览页
 
 function renderHome() {
-  const c = compute(state.range);
+  const c = compute(state.range, state.source);
   const S = c.S, total = c.total;
   const allIn = S[0] + S[2] + S[3], fresh = S[0] + S[1] + S[2];
   if (!DATA.buckets.length) {
@@ -406,7 +426,8 @@ function renderHome() {
     return;
   }
   const big = total >= 1e8 ? [(total / 1e8).toFixed(2), '亿'] : total >= 1e4 ? [(total / 1e4).toFixed(total >= 1e6 ? 0 : 1), '万'] : [num(total), ''];
-  const lead = { all: `自 ${+c.first.slice(5, 7)} 月 ${+c.first.slice(8, 10)} 日起，你一共吞了`, '30': '近 30 天，你一共吞了', '7': '近 7 天，你一共吞了', '1': '今天，你一共吞了' }[c.range];
+  const srcPrefix = state.source === 'all' ? '你' : '用 ' + esc(DATA.sources[state.source]) + ' ';
+  const lead = { all: `自 ${+c.first.slice(5, 7)} 月 ${+c.first.slice(8, 10)} 日起，${srcPrefix}一共吞了`, '30': `近 30 天，${srcPrefix}一共吞了`, '7': `近 7 天，${srcPrefix}一共吞了`, '1': `今天，${srcPrefix}一共吞了` }[c.range];
   const nd = c.days.length || 1;
   const chips = [`平均每秒 ${num(total / (nd * 86400))} 个，昼夜不停`, `日均 ${fmt(total / nd)}`, `${num(S[4])} 次请求`, `写出 ${fmt(S[1])}`];
   const ratio = S[1] ? Math.round(allIn / S[1]) : 0;
@@ -418,8 +439,16 @@ function renderHome() {
   const parts = [['缓存读取', S[3], COLORS.cr, '每轮重读的历史上下文'], ['缓存写入', S[2], COLORS.cw, '第一次写进缓存的内容'],
     ['输出', S[1], COLORS.out, '模型写出的回复和代码'], ['新输入', S[0], COLORS.inp, '没走缓存的输入']];
   const facts = [];
+  if (state.source === 'all' && c.byS.size > 1) {
+    const srcRows = [...c.byS.entries()].map(([k, a]) => [DATA.sources[k], sum4(a)]).sort((x, y) => y[1] - x[1]);
+    for (const [name, v] of srcRows) {
+      const bg = name === 'CLI' ? 'var(--mint)' : name === 'Desktop' ? 'var(--yellow)' : 'var(--white)';
+      facts.push(`<div class="chip s" style="background:${bg}">${esc(name)} 占 ${pct(v, total, 1)}（${fmt(v)}）</div>`);
+    }
+  }
   if (c.h1 && S[2]) facts.push(`<div class="chip s" style="background:var(--sky)">缓存写入里 ${pct(c.h1, S[2], 1)} 是 1 小时档</div>`);
   if (c.sideTok) facts.push(`<div class="chip s" style="background:var(--pink)">子代理吞了 ${pct(c.sideTok, total, 1)}（${fmt(c.sideTok)}，${num(c.sideReq)} 次请求）</div>`);
+  const multiSrc = (DATA.sources || []).length > 1;
   const toolMax = c.tools.length ? c.tools[0][1] : 1;
   const medals = ['var(--yellow)', 'var(--sky)', 'var(--pink)'];
   const top = c.sessions.slice(0, 10);
@@ -481,9 +510,10 @@ function renderHome() {
     <div class="head"><div class="h">会话马拉松榜</div><div class="sub">点一行看这个会话的上下文过山车</div></div>
     <div class="scroll"><div class="slist">${top.map((s, i) => {
       const sp = spanText(s.start, s.end);
+      const srcName = (DATA.sources || [])[s.s];
       return `<a class="srow" href="#/s/${encodeURIComponent(s.id)}">
         <div class="medal" style="background:${medals[i] || 'var(--white)'}">${i + 1}</div>
-        <div class="ell" title="${esc(DATA.projects[s.p])}">${esc(DATA.projects[s.p])}</div>
+        <div class="proj"><span class="ell" title="${esc(DATA.projects[s.p])}">${esc(DATA.projects[s.p])}</span>${multiSrc && srcName ? `<span class="src${srcClass(srcName)}">${esc(srcName)}</span>` : ''}</div>
         <div class="lt">${when(s.start)} → ${when(s.end)}</div>
         <div>${sp[0]} ${sp[1]}</div>
         <div class="meter thin"><i style="width:${(100 * sum4(s.tok) / sMax).toFixed(1)}%;background:var(--blue)"></i></div>
@@ -532,7 +562,8 @@ async function renderSession(id) {
     ['每轮读取', fmt(s.tok[3] / (s.req || 1)), '缓存读取 ÷ 请求次数', 'var(--white)'],
     ['读写比', ratio ? num(ratio) + ' : 1' : '—', '整体是 ' + (allRatio ? num(allRatio) + ' : 1' : '—'), 'var(--sky)'],
   ];
-  app.innerHTML = header(back + `<div class="tag" style="transform:none;font-size:15px">马拉松榜 第 ${idx + 1} 名 · ${esc(DATA.projects[s.p])} · ${esc(modelName(DATA.models[s.m]))}</div>`) + `
+  const srcLabel = (DATA.sources || []).length > 1 && DATA.sources[s.s] ? ` · ${esc(DATA.sources[s.s])}` : '';
+  app.innerHTML = header(back + `<div class="tag" style="transform:none;font-size:15px">马拉松榜 第 ${idx + 1} 名${srcLabel} · ${esc(DATA.projects[s.p])} · ${esc(modelName(DATA.models[s.m]))}</div>`) + `
   <div class="row">
     <section class="tile hero">
       <div class="h">这个会话前后跨了</div>
@@ -591,6 +622,7 @@ async function load(rescan) {
   try {
     const r = await fetch('/api/data' + (rescan ? '?rescan=1' : ''));
     DATA = await r.json();
+    if (state.source !== 'all' && state.source >= (DATA.sources || []).length) state.source = 'all';
   } catch (e) {
     if (!DATA) app.innerHTML = '<div class="tile empty"><div class="h">连不上本机服务</div><div class="cap">请确认 tuntu 还在运行，然后刷新页面。</div></div>';
   }
@@ -601,6 +633,7 @@ app.addEventListener('click', (e) => {
   const b = e.target.closest('button');
   if (!b) return;
   if (b.dataset.range) { state.range = b.dataset.range; route(); }
+  else if (b.dataset.source !== undefined) { state.source = b.dataset.source === 'all' ? 'all' : Number(b.dataset.source); route(); }
   else if (b.dataset.metric) { state.metric = b.dataset.metric; route(); }
   else if (b.dataset.act === 'rescan' && !state.busy) load(true);
 });

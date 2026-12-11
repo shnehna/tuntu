@@ -31,7 +31,24 @@ CTX_BUCKETS = 96          # 会话详情图最多画多少根柱子
 SCRATCH_KEY = "\x00scratch"
 
 # 一条请求记录的字段下标
-T, CWD, MODEL, SIDE, IN, OUT, CW, CR, H1, EFFORT = range(10)
+T, CWD, MODEL, SIDE, IN, OUT, CW, CR, H1, EFFORT, SOURCE = range(11)
+
+SOURCE_NAMES = {
+    "claude-desktop": "Desktop",
+    "cli": "CLI",
+    "sdk-cli": "CLI",
+    "claude-vscode": "VS Code",
+    "claude-code-vscode": "VS Code",
+    "orca": "Orca",
+}
+
+
+def normalize_source(ep):
+    """把日志里的 entrypoint 归并成易读的客户端名称。"""
+    if not isinstance(ep, str) or not ep.strip():
+        return "未知"
+    key = ep.strip().lower()
+    return SOURCE_NAMES.get(key, ep.strip())
 
 
 # ---------------------------------------------------------------- 读取日志
@@ -39,17 +56,22 @@ T, CWD, MODEL, SIDE, IN, OUT, CW, CR, H1, EFFORT = range(10)
 def find_roots(custom=None):
     """返回存在的日志根目录列表。"""
     if custom:
-        cands = [custom]
+        items = [custom] if isinstance(custom, str) else custom
+        cands = [p.strip() for item in items for p in item.split(",") if p.strip()]
     else:
         cands = []
         env = os.environ.get("CLAUDE_CONFIG_DIR")
         if env:
             cands += [os.path.join(p.strip(), "projects") for p in env.split(",") if p.strip()]
         cands += ["~/.claude/projects", "~/.config/claude/projects"]
-    roots = []
+        for pattern in ("~/.claude-*/projects", "~/.config/claude-*/projects"):
+            cands += sorted(glob.glob(os.path.expanduser(pattern)))
+    roots, seen = [], set()
     for c in cands:
         p = os.path.abspath(os.path.expanduser(c))
-        if os.path.isdir(p) and p not in roots:
+        rp = os.path.realpath(p)
+        if os.path.isdir(p) and rp not in seen:
+            seen.add(rp)
             roots.append(p)
     return roots
 
@@ -147,6 +169,7 @@ def parse_file(path, force_side, recs, tools, proj, cwds):
             key = (m.get("id") or d.get("uuid"), d.get("requestId"))
             cc = u.get("cache_creation")
             h1 = cc.get("ephemeral_1h_input_tokens") if isinstance(cc, dict) else 0
+            src = normalize_source(d.get("entrypoint"))
             rec = [
                 t,
                 proj,
@@ -158,6 +181,7 @@ def parse_file(path, force_side, recs, tools, proj, cwds):
                 u.get("cache_read_input_tokens") or 0,
                 h1 or 0,
                 d.get("perTurnEffort") or d.get("effort") or None,
+                src,
             ]
             old = recs.get(key)
             if old is not None:
@@ -165,6 +189,8 @@ def parse_file(path, force_side, recs, tools, proj, cwds):
                 for i in (IN, OUT, CW, CR, H1):
                     rec[i] = max(rec[i], old[i])
                 rec[T] = min(rec[T], old[T])
+                if rec[SOURCE] == "未知" and old[SOURCE] != "未知":
+                    rec[SOURCE] = old[SOURCE]
             recs[key] = rec
             content = m.get("content")
             if isinstance(content, list):
@@ -173,7 +199,7 @@ def parse_file(path, force_side, recs, tools, proj, cwds):
                         name = str(c.get("name") or "?")
                         if name.startswith("mcp__"):
                             name = name.split("__")[-1] or name
-                        tools[c["id"]] = (t.strftime("%Y-%m-%d"), name)
+                        tools[c["id"]] = (t.strftime("%Y-%m-%d"), name, src)
 
 
 def collect(roots):
@@ -202,7 +228,7 @@ def aggregate(sessions, meta, dirmap=None):
     tool_seen = set()
     buckets = collections.defaultdict(lambda: [0, 0, 0, 0, 0, 0])
     tools = collections.Counter()
-    proj_ids, model_ids = {}, {}
+    proj_ids, model_ids, source_ids = {}, {}, {}
     sess_out, details = [], {}
 
     dirmap = dirmap or {}
@@ -214,6 +240,9 @@ def aggregate(sessions, meta, dirmap=None):
     def mid(key):
         return model_ids.setdefault(key, len(model_ids))
 
+    def srcid(key):
+        return source_ids.setdefault(key, len(source_ids))
+
     for sid in sorted(sessions):
         s = sessions[sid]
         recs = s["recs"]
@@ -221,7 +250,7 @@ def aggregate(sessions, meta, dirmap=None):
             continue
         tok = [0, 0, 0, 0]
         sub_req = sub_tok = 0
-        by_proj, by_model = collections.Counter(), collections.Counter()
+        by_proj, by_model, by_src = collections.Counter(), collections.Counter(), collections.Counter()
         main = []
         for key, r in recs.items():
             total = r[IN] + r[OUT] + r[CW] + r[CR]
@@ -229,6 +258,7 @@ def aggregate(sessions, meta, dirmap=None):
                 tok[i] += r[f]
             by_proj[r[CWD]] += total
             by_model[r[MODEL]] += total
+            by_src[r[SOURCE]] += total
             if r[SIDE]:
                 sub_req += 1
                 sub_tok += total
@@ -239,18 +269,18 @@ def aggregate(sessions, meta, dirmap=None):
                 continue
             seen.add(key)
             b = buckets[(r[T].strftime("%Y-%m-%d"), r[T].hour, pid(r[CWD]), mid(r[MODEL]),
-                         1 if r[SIDE] else 0, r[EFFORT])]
+                         1 if r[SIDE] else 0, r[EFFORT], srcid(r[SOURCE]))]
             b[0] += r[IN]
             b[1] += r[OUT]
             b[2] += r[CW]
             b[3] += r[CR]
             b[4] += r[H1]
             b[5] += 1
-        for tid, (date, name) in s["tools"].items():
+        for tid, (date, name, src) in s["tools"].items():
             if tid in tool_seen:
                 continue
             tool_seen.add(tid)
-            tools[(date, name)] += 1
+            tools[(date, name, srcid(src))] += 1
 
         main.sort(key=lambda r: r[T])
         ctx = [r[IN] + r[CW] + r[CR] for r in main]
@@ -260,6 +290,7 @@ def aggregate(sessions, meta, dirmap=None):
             "id": sid,
             "p": pid(by_proj.most_common(1)[0][0]),
             "m": mid(by_model.most_common(1)[0][0]),
+            "s": srcid(by_src.most_common(1)[0][0]),
             "start": min(times).strftime("%Y-%m-%dT%H:%M"),
             "end": max(times).strftime("%Y-%m-%dT%H:%M"),
             "tok": tok,
@@ -275,8 +306,9 @@ def aggregate(sessions, meta, dirmap=None):
         "meta": meta,
         "projects": project_names(proj_ids),
         "models": [k for k, _ in sorted(model_ids.items(), key=lambda kv: kv[1])],
+        "sources": [k for k, _ in sorted(source_ids.items(), key=lambda kv: kv[1])],
         "buckets": sorted([list(k) + v for k, v in buckets.items()], key=lambda b: (b[0], b[1])),
-        "tools": sorted([[d, n, c] for (d, n), c in tools.items()]),
+        "tools": sorted([[d, n, s, c] for (d, n, s), c in tools.items()]),
         "sessions": sess_out,
     }
     data["meta"]["sessions"] = len(sess_out)
@@ -324,6 +356,7 @@ def demo_sessions(seed=7, days=45):
     now = dt.datetime.now().astimezone().replace(minute=0, second=0, microsecond=0)
     projects = [("/demo/moon-base", 55), ("/demo/noodle-shop", 25), ("/demo/side-quest", 14), ("/demo/dotfiles", 6)]
     models = [("claude-opus-5-5", 80), ("claude-sonnet-5-5", 16), ("claude-haiku-5-5", 4)]
+    sources = [("Desktop", 65), ("CLI", 35)]
     efforts = [("high", 50), ("medium", 40), ("low", 10)]
     tool_names = [("Bash", 50), ("Read", 18), ("Edit", 14), ("Grep", 8), ("Write", 5), ("Glob", 3), ("WebFetch", 2)]
     hour_w = [3, 2, 1, 0, 0, 0, 0, 1, 3, 6, 8, 8, 5, 6, 9, 10, 9, 7, 5, 6, 9, 10, 8, 5]
@@ -342,7 +375,7 @@ def demo_sessions(seed=7, days=45):
             if start > now:
                 continue
             sid = "demo-%04d" % len(sessions)
-            cwd, model = pick(projects), pick(models)
+            cwd, model, src = pick(projects), pick(models), pick(sources)
             recs, tools = {}, {}
             t, ctx = start, rnd.randint(15000, 30000)
             for i in range(int(rnd.lognormvariate(4.3, 0.9)) + 5):
@@ -362,9 +395,9 @@ def demo_sessions(seed=7, days=45):
                         cr, cw = ctx, grow
                     ctx += grow
                 recs[("demo", n)] = [t, cwd, model, side, rnd.randint(1, 40), rnd.randint(40, 1800), cw, cr,
-                                     cw if rnd.random() < 0.85 else 0, pick(efforts)]
+                                     cw if rnd.random() < 0.85 else 0, pick(efforts), src]
                 for k in range(rnd.choice([0, 1, 1, 1, 2])):
-                    tools[("demo", n, k)] = (t.strftime("%Y-%m-%d"), pick(tool_names))
+                    tools[("demo", n, k)] = (t.strftime("%Y-%m-%d"), pick(tool_names), src)
             if recs:
                 sessions[sid] = {"recs": recs, "tools": tools}
     return sessions
@@ -456,7 +489,7 @@ def load_page(web_fonts):
 def main():
     ap = argparse.ArgumentParser(prog="tuntu", description="吞吐 (tuntu)：本机 Claude Code token 用量看板")
     ap.add_argument("--port", type=int, default=8787, help="端口，默认 8787（被占用时自动往后找）")
-    ap.add_argument("--dir", help="日志目录，默认 ~/.claude/projects")
+    ap.add_argument("--dir", action="append", help="日志目录（可多次指定或用逗号分隔），默认自动扫描 ~/.claude/projects 及 ~/.claude-*/projects")
     ap.add_argument("--demo", action="store_true", help="用虚构数据演示，不读取任何日志")
     ap.add_argument("--no-open", action="store_true", help="不自动打开浏览器")
     ap.add_argument("--web-fonts", action="store_true", help="从 Google Fonts 加载展示字体（会产生外网请求）")

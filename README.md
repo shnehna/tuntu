@@ -40,7 +40,7 @@ cd tuntu
 python3 -m tuntu
 ```
 
-It scans the session logs under `~/.claude/projects` and opens `http://127.0.0.1:8787/` in your browser.
+It scans the session logs under `~/.claude/projects` (and any sibling isolated config directories such as `~/.claude-*/projects`, e.g., `~/.claude-api/projects`) and opens `http://127.0.0.1:8787/` in your browser.
 
 No logs yet, or just want to see what it looks like? Demo mode is also the safe way to take screenshots:
 
@@ -51,7 +51,7 @@ tuntu --demo
 | Option | What it does |
 |---|---|
 | `--demo` | Show synthetic data; no logs are read |
-| `--dir PATH` | Log directory (default `~/.claude/projects`; `CLAUDE_CONFIG_DIR` is also honored) |
+| `--dir PATH` | Log directory (repeatable or comma-separated; defaults to `~/.claude/projects`, `~/.claude-*/projects`, and `CLAUDE_CONFIG_DIR`) |
 | `--port N` | Port, default 8787; the next free port is used if it is taken |
 | `--no-open` | Do not open the browser |
 | `--web-fonts` | Load display fonts from Google Fonts for a look closer to the original design (makes external requests) |
@@ -66,7 +66,7 @@ tuntu --demo
 - **Daily usage**: switch between all tokens, output, request count, and hit rate.
 - **24-hour clock and weekly heatmap**: when you use it most.
 - **Composition**: the split between cache reads, cache writes, output, and uncached input; the share of cache writes in the 1-hour tier; the share used by subagents.
-- **Effort, model, project, tool**: the breakdown by each.
+- **Effort, source, model, project, tool**: the breakdown by each (and filter between Desktop, CLI, and other clients when multiple sources are present).
 - **Session leaderboard**: the sessions that used the most tokens. Open one to see its context length grow and get auto-compacted.
 - **Achievement stickers**: Night Owl, Cache Master, Marathon Runner, and more.
 
